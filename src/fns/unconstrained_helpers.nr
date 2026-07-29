@@ -2,7 +2,7 @@
 
 use crate::constants::TWO_POW_120;
 
-use crate::fns::unconstrained_ops::{__add, __eq, __gte, __mul, __neg, __pow, __sqr};
+use crate::fns::unconstrained_ops::{__eq, __gte, __neg, __pow, __sqr};
 
 use crate::utils::msb::get_msb;
 use crate::utils::split_bits::{__normalize_limbs, __split_120_bits};
@@ -22,7 +22,7 @@ pub(crate) unconstrained fn __one<let N: u32>() -> [u128; N] {
 ///
 /// Split the native `Field` value into `N` 120-bit limbs
 pub(crate) unconstrained fn __from_field<let N: u32>(val: Field) -> [u128; N] {
-    let mut x: Field = val;
+    let x: Field = val;
     let mut result: [u128; N] = [0; N];
 
     if (N == 1) {
@@ -51,54 +51,27 @@ pub(crate) unconstrained fn __from_field<let N: u32>(val: Field) -> [u128; N] {
 // ------------------------------ ARITHMETIC WITH FLAGS HELPER FUNCTIONS ------------------------------
 // These are the functions that compute modular operations results as well as borrow and carry flags for constraints
 
-/// Compute the `MOD - val` and the corresponding borrow flags (unconstrained)
+/// Compute flags for modular addition (unconstrained)
 ///
-/// Negate the value and compute the flags indicating whether we need
-///      to borrow a `bit` from the upper limb when subtracting the value from modulus
+/// Given `lhs, rhs, modulus`, computes the carry and borrow flags needed
+/// for `lhs + rhs - (overflow ? modulus : 0)`.
+/// The result is computed in constrained code using `compute_add_result`.
 ///
-/// ## Note
-/// The `borrow_in` must be `0` at the end of the loop.
-/// No explicit assertion is made, as this condition is validated during evaluation.
-pub(crate) unconstrained fn __neg_with_flags<let N: u32>(
-    modulus: [u128; N],
-    val: [u128; N],
-) -> ([u128; N], [bool; N - 1]) {
-    let mut result: [u128; N] = [0; N];
-    let mut borrow_in: u128 = 0;
-
-    let mut borrow_flags: [bool; N - 1] = [false; N - 1];
-    for i in 0..N {
-        let sub_term: u128 = val[i] + borrow_in;
-        borrow_in = (sub_term > modulus[i]) as u128;
-        result[i] = borrow_in * TWO_POW_120 + modulus[i] - sub_term;
-        if (i < N - 1) {
-            borrow_flags[i] = (borrow_in != 0);
-        }
-    }
-    (result, borrow_flags)
-}
-
-/// Compute modular addition and the corresponding borrow and carry flags (unconstrained)
-///
-/// Given `x, y, MOD` compute x + y or x + y - MOD in case it overflows
-/// Additionally compute all the carries from addition (x + y)
-/// and borrows from subtraction  (- MOD)
-///
-/// ## Note
-/// The `borrow` must be equal to `carry` at the end of the loop.
-/// No explicit assertion is made, as this condition is validated during evaluation.
-pub(crate) unconstrained fn __add_with_flags<let N: u32>(
-    modulus: [u128; N],
-    lhs: [u128; N],
-    rhs: [u128; N],
-) -> ([u128; N], [bool; N - 1], [bool; N - 1], bool) {
+/// Returns (carry_flags, borrow_flags, overflow) where:
+/// - carry_flags: carries from adding lhs + rhs
+/// - borrow_flags: borrows from subtracting modulus when overflow occurs
+/// - overflow: true if lhs + rhs >= modulus (so we need to subtract modulus)
+pub(crate) unconstrained fn compute_add_flags<let N: u32>(
+    modulus: &[u128; N],
+    lhs: &[u128; N],
+    rhs: &[u128; N],
+) -> ([bool; N - 1], [bool; N - 1], bool) {
     let mask: u128 = TWO_POW_120 - 1;
 
     let add_res: [u128; N] = __helper_add(lhs, rhs);
-    let overflow: bool = __gte(add_res, modulus);
+    let overflow: bool = __gte(&add_res, modulus);
 
-    let mut subtrahend: [u128; N] = if overflow { modulus } else { [0; N] };
-    let mut result: [u128; N] = [0; N];
+    let subtrahend: [u128; N] = if overflow { *modulus } else { [0; N] };
 
     let mut borrow_flags: [bool; N - 1] = [false; N - 1];
     let mut carry_flags: [bool; N - 1] = [false; N - 1];
@@ -113,8 +86,6 @@ pub(crate) unconstrained fn __add_with_flags<let N: u32>(
         let sub_term: u128 = subtrahend[i] + borrow;
         borrow = (sub_term > add_term) as u128;
 
-        result[i] = borrow * TWO_POW_120 + add_term - sub_term;
-
         // Only set `borrow` and `carry` if they differ
         // And if it's not the last limb
         if (carry != borrow) & (i < N - 1) {
@@ -122,29 +93,29 @@ pub(crate) unconstrained fn __add_with_flags<let N: u32>(
             borrow_flags[i] = borrow != 0;
         }
     }
-    (result, carry_flags, borrow_flags, overflow)
+    (carry_flags, borrow_flags, overflow)
 }
 
-/// Compute modular subtraction and the corresponding borrow and carry flags (unconstrained)
+/// Compute flags for modular subtraction (unconstrained)
 ///
-/// Given `x, y, MOD` compute x - y or x - y + MOD in case it overflows
-/// Additionally compute all the carries from addition (x + MOD)
-/// and borrows from subtraction  (- y)
+/// Given `lhs, rhs, modulus`, computes the carry and borrow flags needed
+/// for `lhs - rhs + (underflow ? modulus : 0)`.
+/// The result is computed in constrained code using `compute_sub_result`.
 ///
-/// ## Note
-/// The `borrow` must be equal to `carry` at the end of the loop.
-/// No explicit assertion is made, as this condition is validated during evaluation.
-pub(crate) unconstrained fn __sub_with_flags<let N: u32>(
-    modulus: [u128; N],
-    lhs: [u128; N],
-    rhs: [u128; N],
-) -> ([u128; N], [bool; N - 1], [bool; N - 1], bool) {
+/// Returns (carry_flags, borrow_flags, underflow) where:
+/// - carry_flags: carries from adding (lhs + modulus) when underflow occurs
+/// - borrow_flags: borrows from subtracting rhs
+/// - underflow: true if lhs < rhs (so we need to add modulus)
+pub(crate) unconstrained fn compute_sub_flags<let N: u32>(
+    modulus: &[u128; N],
+    lhs: &[u128; N],
+    rhs: &[u128; N],
+) -> ([bool; N - 1], [bool; N - 1], bool) {
     let mask: u128 = TWO_POW_120 - 1;
 
     let underflow: bool = !__gte(lhs, rhs);
 
-    let addend: [u128; N] = if underflow { modulus } else { [0; N] };
-    let mut result: [u128; N] = [0; N];
+    let addend: [u128; N] = if underflow { *modulus } else { [0; N] };
 
     let mut borrow_flags: [bool; N - 1] = [false; N - 1];
     let mut carry_flags: [bool; N - 1] = [false; N - 1];
@@ -159,8 +130,6 @@ pub(crate) unconstrained fn __sub_with_flags<let N: u32>(
         let sub_term: u128 = rhs[i] + borrow;
         borrow = (sub_term > add_term) as u128;
 
-        result[i] = borrow * TWO_POW_120 + add_term - sub_term;
-
         // Only set `borrow` and `carry` if they differ
         // And if it's not the last limb
         if (carry != borrow) & (i < N - 1) {
@@ -168,64 +137,43 @@ pub(crate) unconstrained fn __sub_with_flags<let N: u32>(
             borrow_flags[i] = borrow != 0;
         }
     }
-    (result, carry_flags, borrow_flags, underflow)
+    (carry_flags, borrow_flags, underflow)
 }
 
-/// Validate that lhs - rhs does not underflow (unconstrained)
+/// Compute borrow flags for lhs - rhs (unconstrained)
 ///
-/// Same as `__validate_gte_with_flags`, but we don't compute the
-/// result of a subtraction
-pub(crate) unconstrained fn __validate_in_field_compute_borrow_flags<let N: u32, let MOD_BITS: u32>(
-    params: BigNumParams<N, MOD_BITS>,
-    val: [u128; N],
+/// The result is computed in constrained code using `compute_gte_result`
+pub(crate) unconstrained fn compute_borrow_flags<let N: u32>(
+    lhs: &[u128; N],
+    rhs: &[u128; N],
 ) -> [bool; N - 1] {
-    let modulus: [u128; N] = params.modulus;
-
     let mut borrow_flags: [bool; N - 1] = [false; N - 1];
-    borrow_flags[0] = modulus[0] < val[0];
+    borrow_flags[0] = lhs[0] < rhs[0];
     for i in 1..N - 1 {
-        borrow_flags[i] = modulus[i] < val[i] + (borrow_flags[i - 1] as u128);
+        borrow_flags[i] = lhs[i] < rhs[i] + (borrow_flags[i - 1] as u128);
     }
     borrow_flags
 }
 
-/// Validate that lhs - rhs does not underflow (unconstrained)
+/// Compute underflow and borrow flags for gte comparison (unconstrained)
 ///
-/// Compute underflow flag (lhs < rhs)
-///       then perform subtraction with borrow flags
-///
-/// ## Note
-/// The `borrow` must be equal to 0 at the end of the loop.
-/// And it can't be nonzero, since we swap the terms at the beginning
-pub(crate) unconstrained fn __validate_gte_with_flags<let N: u32>(
-    lhs: [u128; N],
-    rhs: [u128; N],
-) -> (bool, [u128; N], [bool; N - 1]) {
-    let mut a: [u128; N] = lhs;
-    let mut b: [u128; N] = rhs;
-
+/// Returns (underflow, borrow_flags) where:
+/// - underflow is true if lhs < rhs
+/// - borrow_flags correspond to max(lhs, rhs) - min(lhs, rhs)
+pub(crate) unconstrained fn compute_gte_flags<let N: u32>(
+    lhs: &[u128; N],
+    rhs: &[u128; N],
+) -> (bool, [bool; N - 1]) {
     let underflow: bool = !__gte(lhs, rhs);
-    // swap a and b if there's an underflow
-    let (a, b): ([u128; N], [u128; N]) = if underflow { (b, a) } else { (a, b) };
+    // swap if underflow so we're computing borrow flags for larger - smaller
+    let (a, b): ([u128; N], [u128; N]) = if underflow {
+        (*rhs, *lhs)
+    } else {
+        (*lhs, *rhs)
+    };
 
-    let mut result: [u128; N] = [0; N];
-
-    let mut borrow_flags: [bool; N - 1] = [false; N - 1];
-
-    let mut borrow: u128 = 0;
-    for i in 0..N {
-        let mut add_term: u128 = a[i];
-
-        let sub_term: u128 = b[i] + borrow;
-        borrow = (sub_term > add_term) as u128;
-
-        result[i] = borrow * TWO_POW_120 + add_term - sub_term;
-
-        if (i < N - 1) {
-            borrow_flags[i] = borrow != 0;
-        }
-    }
-    (underflow, result, borrow_flags)
+    let borrow_flags = compute_borrow_flags(&a, &b);
+    (underflow, borrow_flags)
 }
 
 // ------------------------------ BARRETT REDUCTION ------------------------------
@@ -234,7 +182,7 @@ pub(crate) unconstrained fn __validate_gte_with_flags<let N: u32>(
 ///
 /// maximum value = modulus^2 << BARRETT_REDUCTION_OVERFLOW_BITS
 /// see __barrett_reduction for more details
-comptime global BARRETT_REDUCTION_OVERFLOW_BITS: u32 = 4;
+global BARRETT_REDUCTION_OVERFLOW_BITS: u32 = 6;
 
 /// Optimized modular multiplication (unconstrained)
 ///
@@ -246,8 +194,8 @@ comptime global BARRETT_REDUCTION_OVERFLOW_BITS: u32 = 4;
 /// where p = modulus,
 ///       x = reduction input
 ///
-/// If x > p * p, we need k to be larger than modulus_bits()
-/// We hardcode k = 4, which means that the maximum value of x is approx. 16 * p * p
+/// If x > p * p, we need s to be larger than modulus_bits()
+/// We hardcode s = BARRET_REDUCTION_OVERFLOW_BITS = 6, which means that the maximum value of x is approx. 64 * p * p
 /// This should be larger than most values put into `evaluate_quadratic_expression`
 ///
 /// ## TODO
@@ -263,8 +211,8 @@ comptime global BARRETT_REDUCTION_OVERFLOW_BITS: u32 = 4;
 ///
 /// Assumptions:
 ///  - k = ceil(log2 p), so p <= 2^k
-///  - s = 4, m = redc_param = floor(2^{2*k + s}/p)
-///  - x < 16 * p^2 (x < 2^{2 * k + s})
+///  - s = 6, m = redc_param = floor(2^{2*k + s}/p)
+///  - x < 64 * p^2 (x < 2^{2 * k + s})
 ///
 /// Let m' = 2^{2*k + s} / p, and write m = m' - \epsilon, \epsilon \in [0, 1)
 //
@@ -280,29 +228,21 @@ comptime global BARRETT_REDUCTION_OVERFLOW_BITS: u32 = 4;
 ///
 /// x / 2^{2 * k + s} < C * p^2 / 2^{2 * k + s} <= C * 2^{2 * k} / 2^{2 * k + s} = C / 2^s
 ///
-/// When the assumption holds (C = 16), ceil(x / 2^{2 * k + s}) = 1, for x > 0
+/// When the assumption holds (C = 64), ceil(x / 2^{2 * k + s}) = 1, for x > 0
 /// Therefore quo = {floor(x/p), floor(x/p) - 1}
 ///
 /// In first case: rem = x - quo * p = x - floor(x/p) * p < p
 /// In second case: rem = x - (floor(x/p) - 1) * p = (x - floor(x/p) * p) + p -> need 1 subtraction
 ///
 /// ### Note
-/// We allow 64 products to be summed inside the `evaluate_quadratic_expression`
-/// In that case x / 2^{2 * k + s} < 64 / 2^4 = 4 => hence we need to subtract modulus at most 4 times
-/// We can leave it 2 for now as it is unlikely to reach beyond 32 * p^2
-///
-/// In the worst case though, we will have the input > 64 * p^2
+/// In the worst case, we will have the input > 64 * p^2
 /// (for example (a1 + b1) * (c1 + d1) + ... 64 times)
-/// This is highly unlikely though.
-///
-/// ### TODO:
-/// Possibly change the `BARRETT_REDUCTION_OVERFLOW_BITS` to 6, so that we need only 1 reduction here
-/// However we will have to recompute all the fields `redc_param`s and fix paramgen
+/// This is highly unlikely though, but there should be more reductions in that case.
 pub(crate) unconstrained fn __barrett_reduction<let N: u32>(
-    x: [u128; 2 * N],
-    redc_param: [u128; N],
+    x: &[u128; 2 * N],
+    redc_param: &[u128; N],
     k: u32,
-    modulus: [u128; N],
+    modulus: &[u128; N],
 ) -> ([u128; N], [u128; N]) {
     // TODO: switch to __helper_mul, once the compiler is smart enough to handle this
     let mut mulout_field: [Field; 3 * N] = [0; 3 * N];
@@ -313,7 +253,7 @@ pub(crate) unconstrained fn __barrett_reduction<let N: u32>(
     }
     let mulout: [u128; 3 * N] = __normalize_limbs(mulout_field);
 
-    let quotient: [u128; 3 * N] = __shr(mulout, (k + k + BARRETT_REDUCTION_OVERFLOW_BITS));
+    let quotient: [u128; 3 * N] = __shr(&mulout, (k + k + BARRETT_REDUCTION_OVERFLOW_BITS));
 
     // Remove a bunch of zeros from the end
     let mut smaller_quotient: [u128; N] = [0; N];
@@ -322,8 +262,8 @@ pub(crate) unconstrained fn __barrett_reduction<let N: u32>(
     }
 
     // long_quotient_mul_modulus can never exceed input value `x` so can fit into size-2 array
-    let long_quotient_mul_modulus: [u128; 2 * N] = __helper_mul(smaller_quotient, modulus);
-    let long_remainder: [u128; 2 * N] = __helper_sub(x, long_quotient_mul_modulus);
+    let long_quotient_mul_modulus: [u128; 2 * N] = __helper_mul(&smaller_quotient, modulus);
+    let long_remainder: [u128; 2 * N] = __helper_sub(x, &long_quotient_mul_modulus);
 
     // Remove a bunch of zeros from the end
     let mut remainder: [u128; N] = [0; N];
@@ -331,11 +271,9 @@ pub(crate) unconstrained fn __barrett_reduction<let N: u32>(
         remainder[i] = long_remainder[i];
     }
 
-    for _ in 0..2 {
-        if (__gte(remainder, modulus)) {
-            remainder = __helper_sub(remainder, modulus);
-            smaller_quotient = __increment(smaller_quotient);
-        }
+    if (__gte(&remainder, modulus)) {
+        remainder = __helper_sub(&remainder, modulus);
+        smaller_quotient = __increment(&smaller_quotient);
     }
 
     (smaller_quotient, remainder)
@@ -349,7 +287,7 @@ pub(crate) unconstrained fn __barrett_reduction<let N: u32>(
 /// ## Note
 /// The `carry` must be `0` at the end of the loop.
 /// No explicit assertion is made, as this condition is validated during evaluation.
-pub(crate) unconstrained fn __increment<let N: u32>(val: [u128; N]) -> [u128; N] {
+pub(crate) unconstrained fn __increment<let N: u32>(val: &[u128; N]) -> [u128; N] {
     let mask: u128 = TWO_POW_120 - 1;
 
     let mut result: [u128; N] = [0; N];
@@ -367,7 +305,10 @@ pub(crate) unconstrained fn __increment<let N: u32>(val: [u128; N]) -> [u128; N]
 /// ## Note
 /// The `carry` must be `0` at the end of the loop.
 /// No explicit assertion is made, as this condition is validated during evaluation.
-pub(crate) unconstrained fn __helper_add<let N: u32>(lhs: [u128; N], rhs: [u128; N]) -> [u128; N] {
+pub(crate) unconstrained fn __helper_add<let N: u32>(
+    lhs: &[u128; N],
+    rhs: &[u128; N],
+) -> [u128; N] {
     let mut result: [u128; N] = [0; N];
 
     let mut carry: u128 = 0;
@@ -386,7 +327,10 @@ pub(crate) unconstrained fn __helper_add<let N: u32>(lhs: [u128; N], rhs: [u128;
 /// ## Note
 /// The `borrow` must be `0` at the end of the loop.
 /// No explicit assertion is made, as this condition is validated during evaluation.
-pub(crate) unconstrained fn __helper_sub<let N: u32>(lhs: [u128; N], rhs: [u128; N]) -> [u128; N] {
+pub(crate) unconstrained fn __helper_sub<let N: u32>(
+    lhs: &[u128; N],
+    rhs: &[u128; N],
+) -> [u128; N] {
     let mut result: [u128; N] = [0; N];
 
     let mut borrow: u128 = 0;
@@ -407,8 +351,8 @@ pub(crate) unconstrained fn __helper_sub<let N: u32>(lhs: [u128; N], rhs: [u128;
 /// limbs intentionally as the extra high limb safely absorbs a possible single limb overflow
 /// for moduli close to `120 * N` bits.
 pub(crate) unconstrained fn __helper_mul<let N: u32>(
-    lhs: [u128; N],
-    rhs: [u128; N],
+    lhs: &[u128; N],
+    rhs: &[u128; N],
 ) -> [u128; 2 * N] {
     let mut result: [Field; 2 * N] = [0; 2 * N];
     for i in 0..N {
@@ -417,6 +361,26 @@ pub(crate) unconstrained fn __helper_mul<let N: u32>(
         }
     }
     __normalize_limbs(result)
+}
+
+/// Computes `x * 2^{-1} (mod MOD)` (unconstrained).
+///
+/// For odd `MOD`, this is equivalent to:
+/// - `x/2` if `x` is even
+/// - `(x + MOD)/2` if `x` is odd  (since `x + MOD` is even)
+///
+/// ## Note
+/// - `MOD` must be odd.
+pub(crate) unconstrained fn __half_mod_odd<let N: u32>(
+    modulus: &[u128; N],
+    x: &[u128; N],
+) -> [u128; N] {
+    let temp = if __is_even::<N>(x) {
+        *x
+    } else {
+        __helper_add(x, modulus)
+    };
+    __shr1(temp)
 }
 
 // ------------------------------ LOGIC HELPER FUNCTIONS ------------------------------
@@ -432,7 +396,7 @@ pub(crate) unconstrained fn __helper_mul<let N: u32>(
 /// No bounds check is performed on `num_shifted_limbs`.
 /// However, we use it only in `__udiv_mod`, where it is not possible to reach
 /// `num_shifted_limbs` > `N`
-pub(crate) unconstrained fn __shl<let N: u32>(input: [u128; N], shift: u32) -> [u128; N] {
+pub(crate) unconstrained fn __shl<let N: u32>(input: &[u128; N], shift: u32) -> [u128; N] {
     let mut result: [u128; N] = [0; N];
 
     let num_shifted_limbs: u32 = shift / 120;
@@ -461,7 +425,7 @@ pub(crate) unconstrained fn __shl<let N: u32>(input: [u128; N], shift: u32) -> [
 /// No bounds check is performed on `num_shifted_limbs`.
 /// However, we use it only in `__tonelli_shanks_sqrt`, where it is not possible to reach
 /// `num_shifted_limbs` > `N`
-pub(crate) unconstrained fn __shr<let N: u32>(input: [u128; N], shift: u32) -> [u128; N] {
+pub(crate) unconstrained fn __shr<let N: u32>(input: &[u128; N], shift: u32) -> [u128; N] {
     let mut result: [u128; N] = [0; N];
 
     let num_shifted_limbs: u32 = shift / 120;
@@ -501,7 +465,7 @@ pub(crate) unconstrained fn __shr1<let N: u32>(mut input: [u128; N]) -> [u128; N
 }
 
 /// Returns the index of the most significant set bit in a `BigNum` value (unconstrained).
-pub(crate) unconstrained fn __get_msb<let N: u32>(val: [u128; N]) -> u32 {
+pub(crate) unconstrained fn __get_msb<let N: u32>(val: &[u128; N]) -> u32 {
     let mut count: u32 = 0;
     for i in 0..N {
         let idx: u32 = N - 1 - i;
@@ -518,13 +482,18 @@ pub(crate) unconstrained fn __get_msb<let N: u32>(val: [u128; N]) -> u32 {
 ///
 /// ## Note
 /// No bounds check is performed on `bit`
-pub(crate) fn __get_bit<let N: u32>(input: [u128; N], bit: u32) -> bool {
+pub(crate) fn __get_bit<let N: u32>(input: &[u128; N], bit: u32) -> bool {
     let segment_index: u32 = bit / 120;
     let uint_index: u128 = (bit % 120) as u128;
 
     let limb: u128 = input[segment_index];
     let value: u128 = (limb >> uint_index) & 1;
     value == 1
+}
+
+/// Returns `true` if the `BigNum` value is even (unconstrained)
+pub(crate) unconstrained fn __is_even<let N: u32>(x: &[u128; N]) -> bool {
+    (x[0] & 1) == 0
 }
 
 // ------------------------------ SQRT HELPER FUNCTIONS ------------------------------
@@ -534,12 +503,10 @@ pub(crate) fn __get_bit<let N: u32>(input: [u128; N], bit: u32) -> bool {
 ///
 /// Find the maximum value s such that `MOD = 2^s * q + 1`, where `q` is odd
 ///       This is needed for our Tonelli-Shanks sqrt algorithm
-pub(crate) unconstrained fn __primitive_root_log_size<let N: u32, let MOD_BITS: u32>(
-    params: BigNumParams<N, MOD_BITS>,
-) -> u32 {
-    let mut target: [u128; N] = __helper_sub(params.modulus, __one());
+pub(crate) unconstrained fn __primitive_root_log_size<let N: u32>(modulus: &[u128; N]) -> u32 {
+    let target: [u128; N] = __helper_sub(modulus, &__one());
     let mut result: u32 = 0;
-    while !__get_bit(target, result) {
+    while !__get_bit(&target, result) {
         result += 1;
     }
     result
@@ -552,19 +519,21 @@ pub(crate) unconstrained fn __primitive_root_log_size<let N: u32, let MOD_BITS: 
 /// ## Note
 /// WARNING If the field is not prime, this function will enter an infinite loop!
 pub(crate) unconstrained fn __quadratic_non_residue<let N: u32, let MOD_BITS: u32>(
-    params: BigNumParams<N, MOD_BITS>,
+    params: &BigNumParams<N, MOD_BITS>,
 ) -> [u128; N] {
     let one: [u128; N] = __one();
-    let neg_one: [u128; N] = __neg(params.modulus, one);
+    let neg_one: [u128; N] = __neg(&params.modulus, &one);
 
-    let p_minus_one_over_two: [u128; N] = __shr1(__helper_sub(params.modulus, __one()));
+    let p_minus_one_over_two: [u128; N] = __shr1(__helper_sub(&params.modulus, &__one()));
 
     // We start with 2
-    let mut target: [u128; N] = __increment(one);
-    let mut expd: [u128; N] = __pow(params, target, p_minus_one_over_two);
-    while !__eq(expd, neg_one) {
-        target = __increment(target);
-        expd = __pow(params, target, p_minus_one_over_two);
+    let mut target: [u128; N] = [0; N];
+    target[0] = 2;
+
+    let mut expd: [u128; N] = __pow(params, &target, &p_minus_one_over_two);
+    while !__eq(&expd, &neg_one) {
+        target = __increment(&target);
+        expd = __pow(params, &target, &p_minus_one_over_two);
     }
     target
 }
@@ -574,16 +543,16 @@ pub(crate) unconstrained fn __quadratic_non_residue<let N: u32, let MOD_BITS: u3
 /// ## Note
 /// Multiplicative order of t must divide 2^v2(MOD-1), otherwise you'll end up in an infinite loop!
 pub(crate) unconstrained fn __tonelli_shanks_sqrt_find_i<let N: u32, let MOD_BITS: u32>(
-    params: BigNumParams<N, MOD_BITS>,
-    t: [u128; N],
+    params: &BigNumParams<N, MOD_BITS>,
+    t: &[u128; N],
 ) -> u32 {
     let one: [u128; N] = __one();
-    let mut c: [u128; N] = t;
+    let mut c: [u128; N] = *t;
 
     let mut i: u32 = 0;
     // Compute t^{2^k} until it hits 1 for the first time
-    while !__eq(c, one) {
-        c = __sqr::<N, MOD_BITS>(params, c);
+    while !__eq(&c, &one) {
+        c = __sqr::<N, MOD_BITS>(params, &c);
         i += 1;
     }
     i
