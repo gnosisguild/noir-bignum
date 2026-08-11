@@ -31,3 +31,5 @@ pub mod insecure_dkg_512;
 pub mod secure_dkg_8192;
 pub mod insecure_threshold_512;
 pub mod secure_threshold_8192;
+pub mod secure_dkg_16384;
+pub mod secure_threshold_16384;

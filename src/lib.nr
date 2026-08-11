@@ -84,6 +84,8 @@ pub use fields::bls12_381Fr::BLS12_381_Fr;
 pub use fields::bn254Fq::BN254_Fq;
 pub use fields::ed25519Fq::ED25519_Fq;
 pub use fields::ed25519Fr::ED25519_Fr;
+pub use fields::secure_dkg_16384::SecureDkg16384;
+pub use fields::secure_threshold_16384::SecureThreshold16384;
 pub use fields::insecure_dkg_512::InsecureDkg512;
 pub use fields::insecure_threshold_512::InsecureThreshold512;
 pub use fields::mnt4_753Fq::MNT4_753_Fq;
